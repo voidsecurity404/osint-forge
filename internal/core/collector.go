@@ -93,6 +93,9 @@ func NewCollector(t Target, g *graph.Graph, em Emitter) *Collector {
 // SetScope sets the active-probing allowlist.
 func (c *Collector) SetScope(s Scope) { c.scope = s }
 
+// Scope returns the scope this scan enforces.
+func (c *Collector) Scope() Scope { return c.scope }
+
 // InScope reports whether an active source may probe the given host. Active
 // sources MUST gate every outbound probe on this so intrusive traffic never
 // reaches hosts the user is not authorized to test.
@@ -100,6 +103,9 @@ func (c *Collector) SetScope(s Scope) { c.scope = s }
 // An IP is in scope when the static scope allows it (target IP, extra CIDR) or
 // when an in-scope name resolved to it during this scan (MarkResolved).
 func (c *Collector) InScope(host string) bool {
+	if c.scope.Strict() && c.scope.Excluded(host) {
+		return false
+	}
 	if c.scope.Allows(host) {
 		return true
 	}

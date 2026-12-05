@@ -74,6 +74,18 @@
     if (typeof v === "object" && v !== null) return JSON.stringify(v);
     return String(v);
   }
+  // Pivot: make this host the next scan target. It does not start the scan —
+  // the new scan replaces the graph and needs the user's own consent click.
+  const PIVOT_TYPES = new Set(["domain", "subdomain", "ip"]);
+  function pivot(n: graph.Node) {
+    const t = n.type === "ip" ? n.id.replace(/^ip:/, "") : n.label;
+    app.target = t;
+    app.flash(`🎯 Цель установлена: ${t} — проверьте, что она в scope, и нажмите «Сканировать»`);
+    const input = document.querySelector<HTMLInputElement>("header .controls input[type=text]");
+    input?.focus();
+    input?.select();
+  }
+
   function close() {
     app.selected = null;
   }
@@ -141,6 +153,12 @@
         {#if node.type === "url"}
           <button class="ghost sm" onclick={() => viewHTML(node)}>📄 Показать HTML</button>
         {/if}
+      </div>
+    {/if}
+
+    {#if PIVOT_TYPES.has(node.type) && !node.props?.root && !app.running}
+      <div class="node-actions">
+        <button class="ghost sm" onclick={() => pivot(node)} title="Сделать этот хост целью следующего сканирования">🎯 Сканировать как цель</button>
       </div>
     {/if}
 

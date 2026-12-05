@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"osint-forge/internal/graph"
+	"osint-forge/internal/risk"
 )
 
 // Markdown renders the scan as a Markdown report (for wikis, tickets, PRs).
@@ -23,6 +24,29 @@ func Markdown(d graph.Delta, target string) string {
 		fmt.Fprintf(&b, "| %s | %d |\n", typeNameRU(t), len(byType[t]))
 	}
 	b.WriteString("\n")
+
+	if ranked := risk.Rank(d); len(ranked) > 0 {
+		if len(ranked) > 10 {
+			ranked = ranked[:10]
+		}
+		b.WriteString("## Приоритеты: самые рискованные хосты\n\n| Риск | Хост | Крит/выс/сред/низ | KEV | Главные проблемы |\n|---|---|---|---|---|\n")
+		for _, h := range ranked {
+			var top []string
+			for i, is := range h.Issues {
+				if i == 3 {
+					break
+				}
+				top = append(top, is.Label)
+			}
+			kev := ""
+			if h.KEV > 0 {
+				kev = fmt.Sprintf("⚠️ %d", h.KEV)
+			}
+			fmt.Fprintf(&b, "| %d (%s) | %s | %d/%d/%d/%d | %s | %s |\n", h.Score, sevNameRU(h.Level), mdCell(h.Host),
+				h.Critical, h.High, h.Medium, h.Low, kev, mdCell(strings.Join(top, "; ")))
+		}
+		b.WriteString("\n")
+	}
 
 	if f := byType[graph.NodeFinding]; len(f) > 0 {
 		sortBySeverity(f, func(n *graph.Node) string { s, _ := n.Props["severity"].(string); return s })

@@ -29,7 +29,7 @@ const TYPE_COLOR: Record<string, string> = {
 };
 const FALLBACK = "#64748b";
 
-function severityColor(sev: string): string {
+export function severityColor(sev: string): string {
   switch (sev.toLowerCase()) {
     case "critical": return "#dc2626";
     case "high": return "#f97316";
@@ -126,13 +126,14 @@ export class GraphView {
 
   /** Called on any tap inside the graph (node or background). */
   onTap: (() => void) | null = null;
+  /** When it returns true (the detail panel is open), a single tap also selects. */
+  selectOnSingleTap: (() => boolean) | null = null;
 
   constructor(container: HTMLElement, onSelect: (n: graph.Node | null) => void) {
     this.onSelect = onSelect;
     this.container = container;
     this.cy = cytoscape({
       container,
-      wheelSensitivity: 1.0,
       minZoom: 0.02,
       maxZoom: 4,
       // Keep edges visible always. hideEdgesOnViewport produced a thick gray wedge
@@ -214,6 +215,7 @@ export class GraphView {
         lastTime = 0;
       } else {
         this.highlight(e.target); // single → highlight
+        if (this.selectOnSingleTap?.()) this.onSelect(e.target.data("raw") as graph.Node);
         lastId = id;
         lastTime = now;
       }

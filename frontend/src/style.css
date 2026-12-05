@@ -47,7 +47,7 @@ header {
 .controls { display: flex; align-items: center; gap: 10px; flex: 1; flex-wrap: wrap; row-gap: 8px; }
 .controls input[type="text"] {
   flex: 1;
-  min-width: 200px;
+  min-width: 160px;
   padding: 8px 12px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -333,7 +333,12 @@ a.shot-frame:hover { border-color: var(--accent); }
 .conns .linkbtn.conn-label { color: var(--text); text-decoration: none; }
 .conns .linkbtn.conn-label:hover { color: var(--accent); text-decoration: underline; }
 header button.on { border-color: var(--accent); color: var(--accent); }
+/* Icon-only drawer toggles: one compact segmented group, so adding a drawer never wraps the header. */
+.icon-group { display: flex; gap: 2px; border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+.icon-group button { padding: 5px 8px; border-color: transparent; }
+.icon-group button.on { background: var(--bg); }
 .danger-text { color: #fca5a5; }
+.warn-text { color: #fbbf24; }
 
 /* Left-side drawers (history, sources, projects) */
 .drawer {
@@ -352,6 +357,8 @@ header button.on { border-color: var(--accent); color: var(--accent); }
 .hist-target:hover, .hist-target.open { color: var(--accent); }
 .hist-target .name { font-weight: 600; word-break: break-all; }
 .meta { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.drawer .meta { white-space: normal; overflow-wrap: anywhere; }
+.risk-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .hist-scans { padding: 0 0 8px 8px; }
 .hist-scans li { padding: 6px 0; border-top: 1px dashed var(--border); }
 .scan-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
@@ -380,6 +387,7 @@ header button.on { border-color: var(--accent); color: var(--accent); }
 .tag-btn.on.tag-interesting { border-color: #fde047; color: #fef08a; background: #422006; }
 .tag-btn.on.tag-fp { border-color: #94a3b8; color: #e2e8f0; background: #1e293b; }
 .note-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.notes { margin-bottom: 14px; }
 
 /* "Keyingi qadam" teaching panel */
 .nextstep { margin: 12px 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #0d1628; }
@@ -407,10 +415,18 @@ header button.on { border-color: var(--accent); color: var(--accent); }
 
 /* Graph overlay search */
 .graph-search { position: absolute; top: 12px; left: 12px; z-index: 22; }
+.graph-empty { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -55%); max-width: 460px; text-align: center; color: var(--text); pointer-events: none; z-index: 5; }
+.graph-empty .big { font-size: 44px; opacity: .55; margin-bottom: 6px; }
+.graph-empty p { margin: 6px 0; line-height: 1.45; }
 .graph-search input { width: 220px; background: var(--panel); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
 
 /* Table / gallery panes fill the body */
 .tableview, .gallery { position: absolute; inset: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+/* Table and gallery do not pan like the graph: open side panels must push them
+   aside instead of covering columns (the detail panel on the right, a drawer
+   on the left — which used to hide the type/name columns and every thumbnail). */
+.body:has(> .detail) > .tableview, .body:has(> .detail) > .gallery { right: 320px; }
+.body:has(> .drawer) > .tableview, .body:has(> .drawer) > .gallery { left: 340px; }
 .table-controls { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .tsearch { flex: 1; max-width: 360px; background: var(--bg2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 10px; }
 .table-controls select { background: var(--bg2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px; }
@@ -428,16 +444,21 @@ table.grid tbody tr:hover { background: var(--panel); }
 .shots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; padding: 16px; overflow: auto; }
 .shot-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; cursor: pointer; padding: 0; text-align: left; }
 .shot-card:hover { border-color: var(--accent); }
-.shot-card img { width: 100%; height: 150px; object-fit: cover; object-position: top; display: block; background: #000; }
+.shot-card img { width: 100%; height: 150px; object-fit: cover; object-position: top left; display: block; background: #000; }
 .shot-label { padding: 7px 10px; font-size: 12px; color: var(--text); word-break: break-all; }
 
 /* Monitor drawer */
 .muted.sm { font-size: 12px; }
 .mon-add { background: #0d1628; border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
 .mon-add input[type=text] { background: var(--bg2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 8px; }
-.mon-int { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.mon-int { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }
+.mon-int .mon-preset { flex: 1 1 100%; }
 .mon-int select { background: var(--bg2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px; }
-.mon-actions { display: flex; gap: 8px; }
+.mon-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mon-actions > button { white-space: nowrap; }
+.mon-actions { margin-bottom: 10px; }
+.mon-actions > label.row { display: flex; align-items: flex-start; gap: 6px; line-height: 1.35; }
+.mon-actions > label.row input { margin-top: 2px; flex: none; }
 .mon-preset { flex: 1; min-width: 0; }
 .mon-filter { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px dashed var(--border); border-radius: 6px; }
 .mon-types { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }

@@ -11,9 +11,12 @@ import (
 	"osint-forge/internal/graph"
 )
 
-// OTXSource queries AlienVault OTX passive DNS (keyless) for hostnames and IPs
-// historically associated with the target domain.
-type OTXSource struct{ Cfg config.Config }
+// OTXSource queries AlienVault OTX passive DNS for hostnames and IPs
+// historically associated with the target domain. The API needs a (free) key.
+type OTXSource struct {
+	Cfg      config.Config
+	Endpoint string // overrides https://otx.alienvault.com (tests)
+}
 
 func (OTXSource) Name() string                  { return "otx" }
 func (OTXSource) Stage() core.Stage             { return core.StageDiscovery }
@@ -28,9 +31,22 @@ type otxPassiveDNS struct {
 
 func (s OTXSource) Run(ctx context.Context, c *core.Collector) error {
 	domain := c.Target.Domain
-	url := fmt.Sprintf("https://otx.alienvault.com/api/v1/indicators/domain/%s/passive_dns", domain)
+	// OTX answers 403 "Authentication required" without a key, so a keyless
+	// request is not even sent: say what is missing instead of logging an error.
+	if s.Cfg.OTXKey == "" {
+		c.Log(core.LogInfo, "otx: пропущено — пассивному DNS OTX нужен бесплатный ключ API (Настройки → ключ AlienVault OTX)")
+		return nil
+	}
+	endpoint := s.Endpoint
+	if endpoint == "" {
+		endpoint = "https://otx.alienvault.com"
+	}
+	url := fmt.Sprintf("%s/api/v1/indicators/domain/%s/passive_dns", endpoint, domain)
 	var resp otxPassiveDNS
-	if err := getJSON(ctx, s.Cfg, url, nil, &resp); err != nil {
+	if err := getJSON(ctx, s.Cfg, url, map[string]string{"X-OTX-API-KEY": s.Cfg.OTXKey}, &resp); err != nil {
+		if strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "HTTP 403") {
+			return fmt.Errorf("otx: ключ API отклонён (проверьте ключ AlienVault OTX в настройках)")
+		}
 		// The keyless API rate-limits per IP: that is not a fault of the scan.
 		if strings.Contains(err.Error(), "HTTP 429") {
 			c.Log(core.LogWarn, "лимит запросов OTX (HTTP 429) — пассивный DNS в этот раз не получен, попробуйте позже")

@@ -26,7 +26,7 @@
 
 <aside class="drawer">
   <div class="drawer-head">
-    <h2>⚙️ Источники</h2>
+    <h2>⏱️ Источники</h2>
     <button class="ghost sm" onclick={() => (app.drawer = null)} aria-label="Закрыть">✕</button>
   </div>
   {#if app.timings.length === 0}

@@ -14,7 +14,7 @@ import (
 )
 
 func TestTemplatesLoad(t *testing.T) {
-	ts := loadTemplates()
+	ts := builtinTemplates()
 	if len(ts) < 5 {
 		t.Fatalf("expected embedded templates, got %d", len(ts))
 	}
@@ -77,6 +77,11 @@ func TestMatchTemplate(t *testing.T) {
 // returns the finding node ids.
 func runChecks(t *testing.T, h http.Handler) []string {
 	t.Helper()
+	return runChecksWith(t, h, t.TempDir()) // isolated: never reads the real ~/.config
+}
+
+func runChecksWith(t *testing.T, h http.Handler, userDir string) []string {
+	t.Helper()
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	tgt := core.ParseTarget("127.0.0.1")
@@ -84,7 +89,7 @@ func runChecks(t *testing.T, h http.Handler) []string {
 	c.SetScope(core.NewScope(tgt, true, nil))
 	c.Node(graph.NodeURL, srv.URL, srv.URL, map[string]any{"status": 200})
 	cfg := config.Default()
-	if err := (BuiltinChecksSource{Cfg: cfg}).Run(context.Background(), c); err != nil {
+	if err := (BuiltinChecksSource{Cfg: cfg, UserDir: &userDir}).Run(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 	return c.ListByType(graph.NodeFinding)
@@ -113,5 +118,21 @@ func TestBuiltinChecksStillFindRealExposure(t *testing.T) {
 	found := runChecks(t, mux)
 	if len(found) != 1 || !strings.Contains(found[0], "phpinfo") {
 		t.Fatalf("want exactly the phpinfo finding, got %v", found)
+	}
+}
+
+// A template dropped into the user directory runs without a rebuild.
+func TestUserTemplateRunsInScan(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "corp.json", `[{"id":"corp-sso-debug","name":"Отладка SSO","severity":"high","path":"/sso/debug",
+	  "matchers":[{"type":"status","status":[200]},{"type":"word","words":["SAML trace"]}]}]`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sso/debug", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<pre>SAML trace: assertion ...</pre>")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	found := runChecksWith(t, mux, dir)
+	if len(found) != 1 || !strings.Contains(found[0], "corp-sso-debug") {
+		t.Fatalf("custom template did not fire: %v", found)
 	}
 }

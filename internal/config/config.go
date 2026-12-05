@@ -23,8 +23,9 @@ type Config struct {
 	FuzzEnabled   bool   `json:"fuzz_enabled"`   // content/path fuzzing of live web hosts
 	FuzzWordlist  string `json:"fuzz_wordlist"`  // builtin name (common|raft-directories|raft-files|combo) or a file path
 
-	SubdomainBruteforce bool `json:"subdomain_bruteforce"` // DNS brute-force of common subdomains
-	ZoneTransfer        bool `json:"zone_transfer"`        // attempt AXFR against name servers (active)
+	SubdomainBruteforce   bool `json:"subdomain_bruteforce"`   // DNS brute-force of common subdomains
+	SubdomainPermutations bool `json:"subdomain_permutations"` // resolve variations of found subdomains (api → api-dev)
+	ZoneTransfer          bool `json:"zone_transfer"`          // attempt AXFR against name servers (active)
 
 	// StatusCodes controls which HTTP status codes are recorded (http probe + fuzz).
 	// Comma-separated list of exact codes (200), ranges (200-299) or classes
@@ -43,6 +44,11 @@ type Config struct {
 	CensysSecret string `json:"censys_secret"` // Censys Search API v2 secret
 	HIBPKey      string `json:"hibp_key"`      // HaveIBeenPwned
 	GitHubToken  string `json:"github_token"`  // GitHub code search (leaked-secret dorking)
+	URLScanKey   string `json:"urlscan_key"`   // urlscan.io (optional: keyless works with a lower limit)
+	OTXKey       string `json:"otx_key"`       // AlienVault OTX (free key; passive DNS needs it since 2024)
+
+	// Intercepting proxy (Burp / ZAP) for "send to proxy", e.g. http://127.0.0.1:8080.
+	ProxyURL string `json:"proxy_url"`
 
 	// External-tool integrations (run only when the binary is on PATH).
 	// Notifications + continuous monitoring.
@@ -54,6 +60,7 @@ type Config struct {
 	Screenshots   bool `json:"screenshots"`    // capture screenshots of live web hosts (Firefox/Chromium)
 	FaviconHash   bool `json:"favicon_hash"`   // compute shodan-style mmh3 favicon hash
 	Nuclei        bool `json:"nuclei"`         // ALSO run external ProjectDiscovery nuclei, if installed
+	BucketChecks  bool `json:"bucket_checks"`  // look for the target's S3/GCS/Azure buckets (active, needs consent)
 }
 
 // Default returns a config with safe defaults for first run.
@@ -65,9 +72,10 @@ func Default() Config {
 		FuzzEnabled:   true,
 		FuzzWordlist:  "common",
 
-		SubdomainBruteforce: true,
-		ZoneTransfer:        true,
-		StatusCodes:         "2xx,3xx,401,403,405,5xx",
+		SubdomainBruteforce:   true,
+		SubdomainPermutations: true,
+		ZoneTransfer:          true,
+		StatusCodes:           "2xx,3xx,401,403,405,5xx",
 
 		ScanTimeoutMin:   30,
 		ScopeStrict:      true, // fail-safe: never actively probe out-of-scope hosts
@@ -77,6 +85,7 @@ func Default() Config {
 		BuiltinChecks: true,
 		Screenshots:   true,
 		FaviconHash:   true,
+		BucketChecks:  true,
 	}
 }
 
@@ -93,7 +102,7 @@ func (c *Config) Normalize() {
 	for _, p := range []*string{
 		&c.SecurityTrailsKey, &c.VirusTotalKey, &c.NVDKey, &c.NmapArgs, &c.HTTPUserAgent,
 		&c.FuzzWordlist, &c.StatusCodes, &c.ShodanKey, &c.CensysID, &c.CensysSecret,
-		&c.HIBPKey, &c.GitHubToken, &c.TelegramToken, &c.TelegramChatID, &c.WebhookURL,
+		&c.HIBPKey, &c.GitHubToken, &c.URLScanKey, &c.OTXKey, &c.TelegramToken, &c.TelegramChatID, &c.WebhookURL, &c.ProxyURL,
 	} {
 		trim(p)
 	}
@@ -182,6 +191,12 @@ func Load() (Config, error) {
 		}
 		if _, ok := raw["favicon_hash"]; !ok {
 			cfg.FaviconHash = d.FaviconHash
+		}
+		if _, ok := raw["subdomain_permutations"]; !ok {
+			cfg.SubdomainPermutations = d.SubdomainPermutations
+		}
+		if _, ok := raw["bucket_checks"]; !ok {
+			cfg.BucketChecks = d.BucketChecks
 		}
 	}
 	cfg.Normalize()

@@ -125,6 +125,7 @@ func (s JSAnalyzeSource) Run(ctx context.Context, c *core.Collector) error {
 				}
 				mu.Unlock()
 			}
+			RecordBucketRefs(c, text, jsID, "JS: "+jsURL)
 			for _, sr := range secretRes {
 				if m := sr.re.FindString(text); m != "" {
 					mu.Lock()
@@ -179,9 +180,6 @@ func (s JSAnalyzeSource) get(ctx context.Context, u string) (int, []byte) {
 // endpoints, and obvious static assets.
 func skipEndpoint(ep string) bool {
 	low := strings.ToLower(ep)
-	if strings.HasPrefix(low, "http") {
-		// keep only same interest; assets filtered below too
-	}
 	for _, s := range []string{".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".woff", ".ttf", ".ico", ".map", "//w3.org", "schema.org", "data:"} {
 		if strings.Contains(low, s) {
 			return true

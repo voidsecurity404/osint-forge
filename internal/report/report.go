@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"osint-forge/internal/graph"
+	"osint-forge/internal/risk"
 )
 
 // isWebURL reports whether u is an http(s) URL — the only kind a report links.
@@ -66,10 +67,24 @@ th{color:#64748b;font-weight:500;font-size:12px;text-transform:uppercase}
 .sev{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;color:#0b1120}
 .pill{font-family:ui-monospace,monospace;font-size:12px}
 .muted{color:#64748b}a{color:#38bdf8}
+.exec{background:#111a2e;border:1px solid #1e293b;border-radius:10px;padding:16px 20px;margin:16px 0}
+.exec .verdict{font-size:18px;font-weight:700;margin-bottom:6px}
+.exec ul{margin:8px 0 0;padding-left:20px}
+@media print{
+ :root{color-scheme:light}
+ body{background:#fff;color:#0f172a;font-size:11pt}
+ .card,.exec{background:#f8fafc;border-color:#cbd5e1}
+ th,td{border-color:#e2e8f0}h2{border-color:#cbd5e1;break-after:avoid}
+ tr{break-inside:avoid}a{color:#0369a1}
+ @page{margin:14mm}
+}
 </style></head><body><div class="wrap">`, html.EscapeString(target))
 
 	fmt.Fprintf(&b, `<h1>🕸️ Отчёт osint-forge</h1><div class="sub">Цель: <b>%s</b> · %s</div>`,
 		html.EscapeString(target), time.Now().Format("2006-01-02 15:04"))
+
+	ranked := risk.Rank(d)
+	writeExecutiveSummary(&b, d, ranked)
 
 	// Summary cards.
 	b.WriteString(`<div class="cards">`)
@@ -77,6 +92,9 @@ th{color:#64748b;font-weight:500;font-size:12px;text-transform:uppercase}
 		fmt.Fprintf(&b, `<div class="card"><div class="n">%d</div><div class="l">%s</div></div>`, len(byType[t]), typeNameRU(t))
 	}
 	b.WriteString(`</div>`)
+
+	// Priorities: the riskiest hosts first.
+	writeRiskTable(&b, ranked)
 
 	// Findings (sorted by severity).
 	writeSeverityTable(&b, "Находки безопасности", byType[graph.NodeFinding], func(n *graph.Node) (string, string, string) {
@@ -137,6 +155,80 @@ th{color:#64748b;font-weight:500;font-size:12px;text-transform:uppercase}
 
 	b.WriteString(`<p class="muted" style="margin-top:40px">Создано osint-forge. Только для авторизованного тестирования.</p></div></body></html>`)
 	return b.String()
+}
+
+// writeExecutiveSummary is the one-screen overview for a non-technical reader:
+// overall verdict, counts by severity, and what to do first.
+func writeExecutiveSummary(b *strings.Builder, d graph.Delta, ranked []risk.HostRisk) {
+	counts := map[string]int{}
+	kev := 0
+	for _, n := range d.Nodes {
+		if n.Type != graph.NodeFinding && n.Type != graph.NodeCVE {
+			continue
+		}
+		sev, _ := n.Props["severity"].(string)
+		counts[strings.ToLower(sev)]++
+		if k, _ := n.Props["known_exploited"].(bool); k {
+			kev++
+		}
+	}
+	verdict, color := "Серьёзных проблем не обнаружено", "#22c55e"
+	switch {
+	case counts["critical"] > 0 || kev > 0:
+		verdict, color = "Критический уровень риска — нужны срочные действия", sevColor("critical")
+	case counts["high"] > 0:
+		verdict, color = "Высокий уровень риска", sevColor("high")
+	case counts["medium"] > 0:
+		verdict, color = "Средний уровень риска", sevColor("medium")
+	case counts["low"] > 0:
+		verdict, color = "Низкий уровень риска", sevColor("low")
+	}
+	fmt.Fprintf(b, `<h2>Краткое резюме</h2><div class="exec"><div class="verdict" style="color:%s">%s</div>`, color, verdict)
+	fmt.Fprintf(b, `<div>Критических: <b>%d</b> · высоких: <b>%d</b> · средних: <b>%d</b> · низких: <b>%d</b>`,
+		counts["critical"], counts["high"], counts["medium"], counts["low"])
+	if kev > 0 {
+		fmt.Fprintf(b, ` · <b style="color:%s">активно эксплуатируемых CVE (CISA KEV): %d</b>`, sevColor("critical"), kev)
+	}
+	b.WriteString(`</div>`)
+	if len(ranked) > 0 {
+		b.WriteString(`<div style="margin-top:10px">В первую очередь:</div><ul>`)
+		for i, h := range ranked {
+			if i == 3 {
+				break
+			}
+			top := ""
+			if len(h.Issues) > 0 {
+				top = " — " + html.EscapeString(h.Issues[0].Label)
+			}
+			fmt.Fprintf(b, `<li><b>%s</b> (риск %d)%s</li>`, html.EscapeString(h.Host), h.Score, top)
+		}
+		b.WriteString(`</ul>`)
+	}
+	b.WriteString(`</div>`)
+}
+
+// writeRiskTable renders the top of the host ranking ("fix these first").
+func writeRiskTable(b *strings.Builder, ranked []risk.HostRisk) {
+	if len(ranked) == 0 {
+		return
+	}
+	if len(ranked) > 10 {
+		ranked = ranked[:10]
+	}
+	b.WriteString(`<h2>Приоритеты: самые рискованные хосты</h2><table><tr><th>Риск</th><th>Хост</th><th>Крит/выс/сред/низ</th><th>KEV</th><th>Главные проблемы</th></tr>`)
+	for _, h := range ranked {
+		var top []string
+		for i, is := range h.Issues {
+			if i == 3 {
+				break
+			}
+			top = append(top, html.EscapeString(is.Label))
+		}
+		fmt.Fprintf(b, `<tr><td><span class="sev" style="background:%s">%d</span></td><td>%s</td><td class="pill">%d / %d / %d / %d</td><td>%s</td><td>%s</td></tr>`,
+			sevColor(h.Level), h.Score, html.EscapeString(h.Host), h.Critical, h.High, h.Medium, h.Low,
+			map[bool]string{true: fmt.Sprintf("⚠️ %d", h.KEV), false: ""}[h.KEV > 0], strings.Join(top, "<br>"))
+	}
+	b.WriteString(`</table>`)
 }
 
 func writeSeverityTable(b *strings.Builder, title string, nodes []*graph.Node, get func(*graph.Node) (sev, name, desc string)) {

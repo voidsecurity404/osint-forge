@@ -4,7 +4,7 @@ import type { core, graph } from "./models";
 import { NotesLoad, type Note, type SourceTiming } from "./api";
 
 export type Mode = "graph" | "table" | "gallery";
-export type Drawer = null | "history" | "monitor" | "sources";
+export type Drawer = "projects" | "risk" | null | "history" | "monitor" | "sources";
 
 export interface DiffInfo {
   target: string;

@@ -17,7 +17,17 @@ import (
 
 // CrtShSource enumerates subdomains from Certificate Transparency logs via the
 // public crt.sh JSON endpoint. No API key required.
-type CrtShSource struct{ Cfg config.Config }
+//
+// crt.sh is free and often overloaded (502/503 for minutes). When it stays down
+// after the retries, the same CT-log data is taken from SSLMate CertSpotter
+// (keyless, lower limit) so the scan does not lose its main subdomain source.
+type CrtShSource struct {
+	Cfg config.Config
+	// Endpoint / FallbackEndpoint override the crt.sh and CertSpotter base URLs (tests).
+	Endpoint, FallbackEndpoint string
+	// Pauses between crt.sh retries (nil = 2s, 5s).
+	Pauses []time.Duration
+}
 
 func (CrtShSource) Name() string                  { return "crt.sh" }
 func (CrtShSource) Stage() core.Stage             { return core.StageDiscovery }
@@ -89,13 +99,21 @@ func (s CrtShSource) Run(ctx context.Context, c *core.Collector) error {
 	domain := c.Target.Domain
 	domID := graph.NodeID(graph.NodeDomain, domain)
 	q := url.Values{"q": {"%." + domain}, "output": {"json"}}
-	endpoint := "https://crt.sh/?" + q.Encode()
+	base := s.Endpoint
+	if base == "" {
+		base = "https://crt.sh/"
+	}
+	endpoint := base + "?" + q.Encode()
 
 	// crt.sh is a free, heavily loaded service: it often answers 404/429/5xx
 	// for a moment. Two retries with a pause keep one hiccup from losing the
 	// whole CT-log source.
 	entries, err := s.fetch(ctx, endpoint)
-	for _, pause := range []time.Duration{2 * time.Second, 5 * time.Second} {
+	pauses := s.Pauses
+	if pauses == nil {
+		pauses = []time.Duration{2 * time.Second, 5 * time.Second}
+	}
+	for _, pause := range pauses {
 		if err == nil || len(entries) > 0 || !retryable(err) {
 			break
 		}
@@ -106,6 +124,17 @@ func (s CrtShSource) Run(ctx context.Context, c *core.Collector) error {
 			return nil
 		}
 		entries, err = s.fetch(ctx, endpoint)
+	}
+	if err != nil && len(entries) == 0 && ctx.Err() == nil {
+		names, ferr := s.certSpotter(ctx, domain)
+		if ferr != nil {
+			return fmt.Errorf("crt.sh: %w; резервный CertSpotter: %v", err, ferr)
+		}
+		c.Log(core.LogWarn, fmt.Sprintf("crt.sh недоступен (%v) — использован резервный источник CertSpotter", err))
+		for _, n := range names {
+			entries = append(entries, crtshEntry{NameValue: n})
+		}
+		err = nil
 	}
 	if err != nil {
 		if len(entries) == 0 {
@@ -137,4 +166,25 @@ func (s CrtShSource) Run(ctx context.Context, c *core.Collector) error {
 	c.Log(core.LogInfo, fmt.Sprintf("найдено поддоменов: %d", found))
 	c.Flush()
 	return nil
+}
+
+// certSpotter returns the DNS names of certificates issued for the domain and
+// its subdomains, from the CertSpotter API (first page — enough for a fallback).
+func (s CrtShSource) certSpotter(ctx context.Context, domain string) ([]string, error) {
+	base := s.FallbackEndpoint
+	if base == "" {
+		base = "https://api.certspotter.com"
+	}
+	q := url.Values{"domain": {domain}, "include_subdomains": {"true"}, "expand": {"dns_names"}}
+	var issuances []struct {
+		DNSNames []string `json:"dns_names"`
+	}
+	if err := getJSON(ctx, s.Cfg, base+"/v1/issuances?"+q.Encode(), nil, &issuances); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, is := range issuances {
+		out = append(out, is.DNSNames...)
+	}
+	return out, nil
 }
