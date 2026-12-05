@@ -54,6 +54,10 @@ type Edge struct {
 type Delta struct {
 	Nodes []*Node `json:"nodes"`
 	Edges []*Edge `json:"edges"`
+	// Partial marks a stored scan that was stopped or ran out of time: it is
+	// kept for viewing, but never used as the baseline of a later comparison
+	// (everything it missed would look "new").
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Empty reports whether the delta carries nothing new.

@@ -11,8 +11,9 @@ import (
 	"osint-forge/internal/cve"
 	"osint-forge/internal/graph"
 	"osint-forge/internal/history"
-	"osint-forge/internal/recon"
+	"osint-forge/internal/project"
 	"osint-forge/internal/scan"
+	"osint-forge/internal/sources"
 )
 
 // SSE event names consumed by the frontend.
@@ -23,6 +24,7 @@ const (
 	evtProgress = "scan:progress"
 	evtTiming   = "scan:timing"
 	evtReset    = "graph:reset" // the server graph was replaced (history scan opened)
+	evtQueue    = "scan:queue"  // the scan queue changed
 )
 
 // ScanResult is handed to OnScanDone hooks once a scan has finished.
@@ -52,6 +54,15 @@ type App struct {
 	onDone   []func(ScanResult)
 	timings  []core.SourceTiming
 	monitor  *Monitor
+
+	projects   *project.Store
+	queue      []ScanRequest // scans waiting for the running one to finish
+	curProject string        // project of the running scan ("" = none)
+	scope      core.Scope    // scope of the current/last scan (for proxy replay)
+	scopeSet   bool
+
+	// buildSources is a test hook (nil = the real source set).
+	buildSources func(config.Config, bool, *cve.Store) []core.Source
 }
 
 // publish forwards an event to every connected browser (no-op without a hub).
@@ -75,6 +86,18 @@ func NewApp() *App {
 			a.cveStore = store
 		}
 	}
+	if p, err := project.DefaultPath(); err == nil {
+		if ps, err := project.Open(p); err == nil {
+			a.projects = ps
+		}
+	}
+	// The queue advances whenever a scan finishes.
+	a.OnScanDone(func(ScanResult) {
+		a.startNext()
+		// Always report the queue after a scan ends — also when it was the
+		// last one, or the projects panel keeps showing it as running.
+		a.publish(evtQueue, a.Queue())
+	})
 	return a
 }
 
@@ -174,6 +197,7 @@ func (a *App) startScan(req ScanRequest) error {
 	a.cancel = cancel
 	a.running = true
 	a.target = label // normalised: notes, exports and history all key on it
+	a.curProject = req.Project
 	a.timings = nil
 	cfg := a.cfg
 	g := a.g
@@ -182,12 +206,20 @@ func (a *App) startScan(req ScanRequest) error {
 	// Every open tab resets its graph — also for scans it did not start (the
 	// monitor, another tab). Published before the pipeline runs, so it always
 	// precedes this scan's deltas on each client's stream.
-	a.publish(evtStart, map[string]any{"target": label, "consent": req.Consent, "monitor": req.Monitor})
+	a.publish(evtStart, map[string]any{"target": label, "consent": req.Consent, "monitor": req.Monitor, "project": req.Project})
 
 	scope := append(append([]string{}, cfg.ExtraScope...), req.ExtraScope...)
-	sources := buildSources(cfg, req.Consent, a.cveStore)
+	build := a.buildSources
+	if build == nil {
+		build = buildSources
+	}
+	sources := build(cfg, req.Consent, a.cveStore)
 	pipe := core.NewPipeline(a, g, sources...)
-	pipe.SetScope(core.NewScope(t, cfg.ScopeStrict, scope))
+	sc := core.NewScope(t, cfg.ScopeStrict, scope)
+	pipe.SetScope(sc)
+	a.mu.Lock()
+	a.scope, a.scopeSet = sc, true
+	a.mu.Unlock()
 
 	go func() {
 		defer cancel()
@@ -195,10 +227,13 @@ func (a *App) startScan(req ScanRequest) error {
 		res := ScanResult{Request: req, Snapshot: g.Snapshot(), Complete: ctx.Err() == nil}
 		// Diff first, then persist (Save may replace an identical last scan).
 		res.Diff, _ = history.DiffAgainstPrevious(label, res.Snapshot)
-		// A partial monitor run is not kept: the next run would report every
-		// entity it missed as "new".
+		// A partial monitor run is not kept at all. A stopped manual scan is
+		// kept for viewing, marked partial so it never becomes the baseline of
+		// a later comparison (it would report everything it missed as "new").
 		if res.Complete || !req.Monitor {
-			_, _ = history.Save(label, res.Snapshot)
+			snap := res.Snapshot
+			snap.Partial = !res.Complete
+			_, _ = history.Save(label, snap)
 		}
 		a.mu.Lock()
 		a.running = false
@@ -230,8 +265,9 @@ func (a *App) DiffPrevious(target string) (history.Diff, error) {
 	return history.DiffLastTwo(label)
 }
 
-// CancelScan stops the current scan, if any.
+// CancelScan stops the current scan, if any, and drops the queued ones.
 func (a *App) CancelScan() {
+	a.clearQueue()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cancel != nil {
@@ -255,9 +291,11 @@ func (a *App) GetConfig() config.Config {
 }
 
 // SaveConfig persists and applies new configuration.
+// Secrets the UI sends back still masked keep their stored value.
 func (a *App) SaveConfig(cfg config.Config) error {
-	cfg.Normalize()
 	a.mu.Lock()
+	cfg.KeepSecrets(a.cfg)
+	cfg.Normalize()
 	a.cfg = cfg
 	a.mu.Unlock()
 	return config.Save(cfg)
@@ -285,50 +323,7 @@ func (a *App) FetchPage(url string) (scan.Page, error) {
 	return scan.FetchPage(ctx, ua, url)
 }
 
-// buildSources assembles the source set. Active probing (nmap, portscan, http)
-// is only included when the user has asserted authorization. CVE enrichment runs
-// whenever the store is available (it is a no-op without discovered services).
+// buildSources assembles the source set (see internal/sources).
 func buildSources(cfg config.Config, consent bool, store *cve.Store) []core.Source {
-	sources := []core.Source{
-		recon.DNSSource{},
-		recon.WhoisSource{Cfg: cfg},
-		recon.CrtShSource{Cfg: cfg},
-		recon.ResolveSource{},
-		recon.ReverseIPSource{Cfg: cfg},
-		recon.ASNSource{Cfg: cfg},
-		recon.WaybackSource{Cfg: cfg},
-		recon.OTXSource{Cfg: cfg},
-		recon.BruteforceSource{Cfg: cfg},
-		recon.ShodanSource{Cfg: cfg},
-		recon.CensysSource{Cfg: cfg},
-		recon.GitHubSource{Cfg: cfg},
-		scan.ParamSource{Cfg: cfg},
-	}
-	if consent {
-		sources = append(sources,
-			scan.NmapSource{Cfg: cfg},
-			scan.PortScanSource{Cfg: cfg},
-			scan.HTTPSource{Cfg: cfg},
-			scan.WebPortsSource{Cfg: cfg},
-			scan.RobotsSource{Cfg: cfg},
-			scan.FuzzSource{Cfg: cfg},
-			scan.TLSSource{Cfg: cfg},
-			scan.WebChecksSource{Cfg: cfg},
-			scan.TakeoverSource{Cfg: cfg},
-			scan.BuiltinChecksSource{Cfg: cfg},
-			scan.NucleiSource{Cfg: cfg}, // optional: only if external nuclei is installed
-			scan.ScreenshotSource{Cfg: cfg},
-			scan.JSAnalyzeSource{Cfg: cfg},
-			recon.AXFRSource{Cfg: cfg},
-			recon.HIBPSource{Cfg: cfg}, // reads emails harvested by the http probe
-		)
-	}
-	if store != nil {
-		sources = append(sources, cve.Source{
-			Cfg:    cfg,
-			Store:  store,
-			Client: cve.NewClient(cfg.NVDKey, cfg.HTTPUserAgent),
-		})
-	}
-	return sources
+	return sources.Build(cfg, consent, store)
 }

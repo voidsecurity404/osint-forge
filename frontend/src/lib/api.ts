@@ -64,7 +64,7 @@ export function OpenURL(url: string) {
 }
 
 // Exports are plain browser downloads.
-export type ExportFormat = "json" | "html" | "md" | "csv" | "sarif" | "obsidian";
+export type ExportFormat = "json" | "html" | "md" | "csv" | "sarif" | "obsidian" | "urls" | "pdf";
 export async function Export(format: ExportFormat, target = ""): Promise<string> {
   const res = await fetch(`/api/export/${format}?target=${q(target)}`);
   if (!res.ok) {
@@ -130,7 +130,7 @@ export function OnReconnect(f: () => void): () => void {
 
 // --- scan history ---
 export interface HistoryTarget { target: string; scans: number; last: string }
-export interface HistoryEntry { id: string; target: string; when: string; nodes: number; edges: number; findings: number }
+export interface HistoryEntry { id: string; target: string; when: string; nodes: number; edges: number; findings: number; partial?: boolean }
 export interface Compare { target: string; from: string; to: string; graph: graph.Delta; added: string[] | null; removed: string[] | null }
 export const HistoryTargets = () => req<HistoryTarget[]>("GET", "/api/history");
 export const HistoryList = (target: string) => req<HistoryEntry[]>("GET", `/api/history/${q(target)}`);
@@ -168,3 +168,35 @@ export const MonitorAdd = (target: string, intervalMin: number, consent: boolean
   req<Watch>("POST", "/api/monitor", { target, intervalMin, consent, filter });
 export const MonitorRemove = (target: string) => req<void>("DELETE", `/api/monitor/${q(target)}`);
 export const NotifyTest = () => req<void>("POST", "/api/notify/test", {});
+
+// --- projects (engagements with a shared scope) + scan queue ---
+export interface Project {
+  id: string; name: string; targets: string[]; scope: string[]; consent: boolean;
+  notes?: string; created?: string; updated?: string;
+}
+export interface ScopeImport { targets: string[] | null; scope: string[] | null; skipped: string[] | null }
+export interface QueueStatus { running: boolean; target: string; project?: string; pending: string[] }
+export const ProjectList = () => req<Project[]>("GET", "/api/projects");
+export const ProjectSave = (p: Partial<Project>) =>
+  p.id ? req<Project>("PUT", `/api/projects/${q(p.id)}`, p) : req<Project>("POST", "/api/projects", p);
+export const ProjectDelete = (id: string) => req<void>("DELETE", `/api/projects/${q(id)}`);
+export const ProjectScan = (id: string, consent: boolean) =>
+  req<{ queued: number; message: string }>("POST", `/api/projects/${q(id)}/scan`, { consent });
+export const ParseScope = (text: string) => req<ScopeImport>("POST", "/api/scope/parse", { text });
+export const QueueGet = () => req<QueueStatus>("GET", "/api/queue");
+
+// --- risk ranking ---
+export interface RiskIssue { id: string; label: string; kind: string; severity: string; kev?: boolean; epss?: number; weight: number }
+export interface HostRisk {
+  id: string; host: string; type: string; score: number; level: string;
+  critical: number; high: number; medium: number; low: number; kev: number; issues: RiskIssue[];
+}
+export const RiskRank = () => req<HostRisk[]>("GET", "/api/risk");
+
+// --- intercepting proxy (Burp / ZAP) ---
+export const ProxyReplay = () => req<{ sent: number; failed: number }>("POST", "/api/proxy/replay", {});
+
+// --- check templates (built-in + user's own) ---
+export interface CheckTemplate { id: string; name: string; severity: string; path: string; custom: boolean }
+export interface ChecksList { templates: CheckTemplate[]; problems: string[]; userDir: string }
+export const ChecksInfo = () => req<ChecksList>("GET", "/api/checks");

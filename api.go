@@ -5,11 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,10 +21,12 @@ import (
 	"osint-forge/internal/notes"
 	"osint-forge/internal/notify"
 	"osint-forge/internal/report"
+	"osint-forge/internal/risk"
+	"osint-forge/internal/scan"
 )
 
 // newRouter wires the JSON API, the SSE event stream and the embedded SPA.
-func newRouter(a *App, dist fs.FS) http.Handler {
+func newRouter(a *App, dist fs.FS, opts accessOpts) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/events", a.handleEvents)
@@ -37,13 +39,15 @@ func newRouter(a *App, dist fs.FS) http.Handler {
 	})
 	mux.HandleFunc("POST /api/scan", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Target  string `json:"target"`
-			Consent bool   `json:"consent"`
+			Target     string   `json:"target"`
+			Consent    bool     `json:"consent"`
+			ExtraScope []string `json:"extraScope"` // per-scan scope: domains, CIDRs, "!exclusions"
+			Project    string   `json:"project"`
 		}
 		if !readJSON(w, r, &req) {
 			return
 		}
-		if err := a.StartScan(req.Target, req.Consent); err != nil {
+		if err := a.startScan(ScanRequest{Target: req.Target, Consent: req.Consent, ExtraScope: req.ExtraScope, Project: req.Project}); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
@@ -65,7 +69,7 @@ func newRouter(a *App, dist fs.FS) http.Handler {
 		writeJSON(w, d)
 	})
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, a.GetConfig())
+		writeJSON(w, a.GetConfig().Masked())
 	})
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
 		var cfg config.Config
@@ -218,6 +222,26 @@ func newRouter(a *App, dist fs.FS) http.Handler {
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 
+	a.registerProjectRoutes(mux)
+	mux.HandleFunc("POST /api/proxy/replay", a.handleProxyReplay)
+	mux.HandleFunc("GET /api/checks", func(w http.ResponseWriter, r *http.Request) {
+		list, problems, dir := scan.ListTemplates()
+		if problems == nil {
+			problems = []string{}
+		}
+		writeJSON(w, map[string]any{"templates": list, "problems": problems, "userDir": dir})
+	})
+	mux.HandleFunc("GET /api/risk", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		g := a.g
+		a.mu.Unlock()
+		ranked := risk.Rank(a.annotated(g.Snapshot())) // annotated: false positives are skipped
+		if ranked == nil {
+			ranked = []risk.HostRisk{}
+		}
+		writeJSON(w, ranked)
+	})
+
 	mux.HandleFunc("GET /api/screenshot", a.handleScreenshot)
 	mux.HandleFunc("POST /api/screenshot", a.handleCapture)
 	mux.HandleFunc("GET /api/export/{format}", a.handleExport)
@@ -234,31 +258,7 @@ func newRouter(a *App, dist fs.FS) http.Handler {
 		files.ServeHTTP(w, r)
 	})
 
-	return guard(mux)
-}
-
-// guard blocks cross-site requests: a malicious web page open in the same
-// browser must not be able to start scans or read results from this local API
-// (CSRF / DNS-rebinding). Only same-origin requests reach the API.
-func guard(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			if origin := r.Header.Get("Origin"); origin != "" {
-				u, err := url.Parse(origin)
-				if err != nil || u.Host != r.Host {
-					http.Error(w, "кросс-доменный запрос заблокирован", http.StatusForbidden)
-					return
-				}
-			}
-			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-				http.Error(w, "межсайтовый запрос заблокирован", http.StatusForbidden)
-				return
-			}
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		next.ServeHTTP(w, r)
-	})
+	return guard(mux, opts)
 }
 
 // handleEvents streams scan:delta / scan:log / scan:progress as SSE.
@@ -362,6 +362,18 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 	case "sarif":
 		data, err = report.SARIF(snap, target)
 		name, ctype = "osint-forge-report.sarif", "application/sarif+json"
+	case "pdf":
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		data, err = scan.PrintPDF(ctx, []byte(report.HTML(snap, target)))
+		if errors.Is(err, scan.ErrNoPDFBrowser) {
+			writeErr(w, http.StatusNotImplemented, err)
+			return
+		}
+		name, ctype = "osint-forge-report.pdf", "application/pdf"
+	case "urls":
+		data = []byte(strings.Join(report.URLList(snap, false), "\n") + "\n")
+		name, ctype = "osint-forge-urls.txt", "text/plain; charset=utf-8"
 	case "obsidian":
 		// Build from the annotated snapshot so the vault carries pentester notes too.
 		data, err = obsidianZip(graph.FromDelta(snap).ExportVault)
@@ -443,4 +455,40 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// handleProxyReplay re-requests every URL the scan already requested through
+// the configured intercepting proxy (Burp/ZAP), filling its site map. Only
+// URLs with a recorded status (the scan contacted them, so consent was given)
+// and hosts inside the scan's scope are sent.
+func (a *App) handleProxyReplay(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	cfg, g, sc, scopeSet, running := a.cfg, a.g, a.scope, a.scopeSet, a.running
+	a.mu.Unlock()
+	if running {
+		writeErr(w, http.StatusConflict, fmt.Errorf("дождитесь окончания сканирования"))
+		return
+	}
+	proxy, err := scan.ParseProxy(cfg.ProxyURL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("прокси не настроен (Настройки → Прокси Burp/ZAP): %w", err))
+		return
+	}
+	urls := report.URLList(g.Snapshot(), true)
+	if len(urls) == 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("нет URL, к которым обращалось активное сканирование"))
+		return
+	}
+	allowed := func(string) bool { return true }
+	if scopeSet {
+		allowed = sc.Allows
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	res := scan.ReplayThroughProxy(ctx, proxy, cfg.HTTPUserAgent, urls, allowed, 4)
+	if res.Sent == 0 && res.Failed > 0 {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("ни один запрос через прокси %s не прошёл (запущен ли Burp/ZAP и включён ли Proxy listener?): %s", proxy.Host, res.FirstErr))
+		return
+	}
+	writeJSON(w, res)
 }

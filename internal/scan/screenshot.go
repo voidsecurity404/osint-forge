@@ -288,7 +288,7 @@ func runBrowserCLI(ctx context.Context, b browser, url, out string) bool {
 			"--headless", "--no-remote", "--profile", prof,
 			"--window-size=1280,800", "--screenshot", tmp, url)
 	default: // chrome family
-		cmd = exec.CommandContext(cctx, b.path, chromeArgs(url, tmp, os.Geteuid() == 0)...)
+		cmd = exec.CommandContext(cctx, b.path, chromeArgs(url, tmp, os.Geteuid() == 0 || os.Getenv("OSINT_FORGE_CHROME_NO_SANDBOX") == "1")...)
 	}
 	// The browser writes to a temp file that replaces the final PNG only on
 	// success: a stale image from an earlier scan is never mistaken for a fresh

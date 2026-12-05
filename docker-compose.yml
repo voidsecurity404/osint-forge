@@ -1,0 +1,17 @@
+services:
+  osint-forge:
+    build: .
+    image: osint-forge:local
+    ports:
+      - "127.0.0.1:8081:8081"   # published on loopback only
+    environment:
+      # Set your own token, or leave empty and read the generated one from `docker compose logs`.
+      OSINT_FORGE_TOKEN: ${OSINT_FORGE_TOKEN:-}
+    volumes:
+      - forge-config:/home/forge/.config/osint-forge
+      - forge-cache:/home/forge/.cache/osint-forge
+    restart: unless-stopped
+
+volumes:
+  forge-config:
+  forge-cache:

@@ -4,9 +4,13 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -45,6 +49,7 @@ type checkTemplate struct {
 	Condition  string         `json:"condition"` // and | or across matchers (default and)
 	Matchers   []checkMatcher `json:"matchers"`
 	Desc       string         `json:"desc"`
+	Custom     bool           `json:"-"` // loaded from the user's checks directory
 	compiledRe [][]*regexpRe
 }
 
@@ -53,7 +58,83 @@ var (
 	loadOnce        sync.Once
 )
 
-func loadTemplates() []checkTemplate {
+// parseTemplates decodes a template file (an array or a single object) and
+// compiles its regexes. strict (user files) rejects anything malformed instead
+// of silently skipping it, so a typo is reported rather than a check vanishing.
+func parseTemplates(data []byte, strict bool) ([]checkTemplate, error) {
+	var batch []checkTemplate
+	if err := json.Unmarshal(data, &batch); err != nil {
+		var one checkTemplate
+		if err1 := json.Unmarshal(data, &one); err1 != nil || one.ID == "" {
+			return nil, fmt.Errorf("неверный JSON: %v", err)
+		}
+		batch = []checkTemplate{one}
+	}
+	for i := range batch {
+		t := &batch[i]
+		if strict {
+			if err := validateTemplate(*t); err != nil {
+				return nil, fmt.Errorf("шаблон %q: %w", t.ID, err)
+			}
+		}
+		t.compiledRe = make([][]*regexpRe, len(t.Matchers))
+		for mi, m := range t.Matchers {
+			for _, rx := range m.Regex {
+				re, err := regexp.Compile(rx)
+				if err != nil {
+					if strict {
+						return nil, fmt.Errorf("шаблон %q: regex %q: %v", t.ID, rx, err)
+					}
+					continue
+				}
+				t.compiledRe[mi] = append(t.compiledRe[mi], re)
+			}
+		}
+	}
+	return batch, nil
+}
+
+var validSeverity = map[string]bool{"info": true, "low": true, "medium": true, "high": true, "critical": true}
+
+// validateTemplate enforces what makes a user template safe and meaningful:
+// a relative path on the scanned host (never another host), known matcher
+// types, and at least one matcher.
+func validateTemplate(t checkTemplate) error {
+	switch {
+	case strings.TrimSpace(t.ID) == "":
+		return errors.New("нет поля id")
+	case strings.TrimSpace(t.Name) == "":
+		return errors.New("нет поля name")
+	case !validSeverity[strings.ToLower(t.Severity)]:
+		return fmt.Errorf("severity %q: ожидается info|low|medium|high|critical", t.Severity)
+	case !strings.HasPrefix(t.Path, "/") || strings.HasPrefix(t.Path, "//") || strings.Contains(t.Path, "://"):
+		return fmt.Errorf("path %q: нужен относительный путь, начинающийся с /", t.Path)
+	case len(t.Matchers) == 0:
+		return errors.New("нет matchers")
+	}
+	for _, m := range t.Matchers {
+		switch m.Type {
+		case "status":
+			if len(m.Status) == 0 {
+				return errors.New("matcher status без значений")
+			}
+		case "word":
+			if len(m.Words) == 0 {
+				return errors.New("matcher word без words")
+			}
+		case "regex":
+			if len(m.Regex) == 0 {
+				return errors.New("matcher regex без regex")
+			}
+		default:
+			return fmt.Errorf("неизвестный тип matcher %q", m.Type)
+		}
+	}
+	return nil
+}
+
+// builtinTemplates are the checks embedded in the binary.
+func builtinTemplates() []checkTemplate {
 	loadOnce.Do(func() {
 		entries, _ := checkFS.ReadDir("checks")
 		for _, e := range entries {
@@ -64,40 +145,119 @@ func loadTemplates() []checkTemplate {
 			if err != nil {
 				continue
 			}
-			var batch []checkTemplate
-			if json.Unmarshal(data, &batch) != nil {
-				// also allow a single object per file
-				var one checkTemplate
-				if json.Unmarshal(data, &one) == nil && one.ID != "" {
-					batch = []checkTemplate{one}
-				}
-			}
-			for i := range batch {
-				t := &batch[i]
-				t.compiledRe = make([][]*regexpRe, len(t.Matchers))
-				for mi, m := range t.Matchers {
-					for _, rx := range m.Regex {
-						if re, err := regexp.Compile(rx); err == nil {
-							t.compiledRe[mi] = append(t.compiledRe[mi], re)
-						}
-					}
-				}
-				loadedTemplates = append(loadedTemplates, *t)
-			}
+			batch, _ := parseTemplates(data, false)
+			loadedTemplates = append(loadedTemplates, batch...)
 		}
 	})
 	return loadedTemplates
 }
 
+// UserChecksDir is where users drop their own templates (no rebuild needed):
+// ~/.config/osint-forge/checks/*.json
+func UserChecksDir() string {
+	dir, err := config.Dir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "checks")
+}
+
+// LoadUserTemplates reads every *.json in dir. Problems are returned per file
+// so the UI/log can show them; valid files still load.
+func LoadUserTemplates(dir string) ([]checkTemplate, []string) {
+	if dir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []string{err.Error()}
+	}
+	var out []checkTemplate
+	var problems []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err == nil && len(data) > 1<<20 {
+			err = errors.New("файл больше 1 МБ")
+		}
+		if err != nil {
+			problems = append(problems, e.Name()+": "+err.Error())
+			continue
+		}
+		batch, err := parseTemplates(data, true)
+		if err != nil {
+			problems = append(problems, e.Name()+": "+err.Error())
+			continue
+		}
+		for i := range batch {
+			batch[i].Custom = true
+		}
+		out = append(out, batch...)
+	}
+	return out, problems
+}
+
+// allTemplates merges built-in and user templates; a user template with the
+// same id replaces the built-in one.
+func allTemplates(userDir string) ([]checkTemplate, []string) {
+	user, problems := LoadUserTemplates(userDir)
+	byID := map[string]bool{}
+	for _, t := range user {
+		byID[t.ID] = true
+	}
+	out := append([]checkTemplate{}, user...)
+	for _, t := range builtinTemplates() {
+		if !byID[t.ID] {
+			out = append(out, t)
+		}
+	}
+	return out, problems
+}
+
+// TemplateInfo describes one loaded template (for the UI).
+type TemplateInfo struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Severity string `json:"severity"`
+	Path     string `json:"path"`
+	Custom   bool   `json:"custom"`
+}
+
+// ListTemplates returns every active template and the user-file problems.
+func ListTemplates() ([]TemplateInfo, []string, string) {
+	dir := UserChecksDir()
+	all, problems := allTemplates(dir)
+	infos := make([]TemplateInfo, 0, len(all))
+	for _, t := range all {
+		infos = append(infos, TemplateInfo{ID: t.ID, Name: t.Name, Severity: t.Severity, Path: t.Path, Custom: t.Custom})
+	}
+	return infos, problems, dir
+}
+
 // BuiltinChecksSource runs the embedded template checks in-process against live
 // web hosts. No external binary or template download — everything ships in the
 // binary. Active; gated on consent and the config toggle.
-type BuiltinChecksSource struct{ Cfg config.Config }
+type BuiltinChecksSource struct {
+	Cfg     config.Config
+	UserDir *string // test hook: nil = UserChecksDir()
+}
+
+func (s BuiltinChecksSource) userDir() string {
+	if s.UserDir != nil {
+		return *s.UserDir
+	}
+	return UserChecksDir()
+}
 
 func (BuiltinChecksSource) Name() string      { return "checks" }
 func (BuiltinChecksSource) Stage() core.Stage { return core.StageEnrich }
 func (s BuiltinChecksSource) Applicable(core.Target) bool {
-	return s.Cfg.BuiltinChecks && len(loadTemplates()) > 0
+	return s.Cfg.BuiltinChecks
 }
 
 func (s BuiltinChecksSource) Run(ctx context.Context, c *core.Collector) error {
@@ -106,7 +266,13 @@ func (s BuiltinChecksSource) Run(ctx context.Context, c *core.Collector) error {
 	if len(bases) == 0 {
 		return nil
 	}
-	tmpls := loadTemplates()
+	tmpls, problems := allTemplates(s.userDir())
+	for _, p := range problems {
+		c.Log(core.LogWarn, "пользовательский шаблон пропущен: "+p)
+	}
+	if n := countCustom(tmpls); n > 0 {
+		c.Log(core.LogInfo, fmt.Sprintf("checks: пользовательских шаблонов %d", n))
+	}
 
 	conc := s.Cfg.MaxConcurrent
 	if conc <= 0 {
@@ -292,4 +458,14 @@ func headerString(h http.Header) string {
 		}
 	}
 	return b.String()
+}
+
+func countCustom(ts []checkTemplate) int {
+	n := 0
+	for _, t := range ts {
+		if t.Custom {
+			n++
+		}
+	}
+	return n
 }

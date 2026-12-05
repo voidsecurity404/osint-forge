@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { GetConfig, SaveConfig } from "../lib/api";
+  import { GetConfig, SaveConfig, ChecksInfo, type ChecksList } from "../lib/api";
   import { app, errMsg } from "../lib/state.svelte";
   import type { config } from "../lib/models";
 
@@ -12,8 +12,11 @@
   let listChoice = $state("common");
   let listPath = $state("");
 
+  let checks = $state<ChecksList | null>(null);
+
   $effect(() => {
     if (open && !cfg) {
+      ChecksInfo().then((c) => (checks = c)).catch(() => (checks = null));
       GetConfig()
         .then((c) => {
           cfg = c as any;
@@ -53,10 +56,14 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => open && e.key === "Escape" && (open = false)} />
+
 {#if open && cfg}
   <div class="modal-bg" role="presentation" onclick={() => (open = false)}>
-    <div class="modal" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (open = false)}>
+    <div class="modal" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
       <h2>Настройки</h2>
+      <p class="hint">🔒 Сохранённые ключи показываются скрытыми (••••1234) — сервер никогда не отдаёт их целиком.
+        Чтобы заменить ключ, очистите поле и введите новый; пустое поле удаляет ключ.</p>
       <label>Ключ API SecurityTrails
         <input type="password" bind:value={cfg.securitytrails_key} /></label>
       <label>Ключ API VirusTotal
@@ -79,6 +86,10 @@
       <label class="row">
         <input type="checkbox" bind:checked={cfg.subdomain_bruteforce} />
         Перебор поддоменов (DNS, 5000 имён)
+      </label>
+      <label class="row">
+        <input type="checkbox" bind:checked={cfg.subdomain_permutations} />
+        Перестановки найденных поддоменов (api → api-dev, dev.api, api2)
       </label>
       <label class="row">
         <input type="checkbox" bind:checked={cfg.zone_transfer} />
@@ -123,12 +134,26 @@
         <input type="password" bind:value={cfg.hibp_key} /></label>
       <label>Токен GitHub (поиск по коду)
         <input type="password" bind:value={cfg.github_token} /></label>
+      <label>Ключ API urlscan.io (необязательно — без ключа ниже лимит)
+        <input type="password" bind:value={cfg.urlscan_key} /></label>
+      <label>Ключ API AlienVault OTX (бесплатный, otx.alienvault.com → Settings → API Key)
+        <input type="password" bind:value={cfg.otx_key} />
+        <span class="hint">Без ключа OTX отвечает «Authentication required» — источник пассивного DNS пропускается.</span></label>
+      <label>Прокси Burp / ZAP (для «Экспорт → Отправить в Burp / ZAP»)
+        <input type="text" placeholder="http://127.0.0.1:8080" bind:value={cfg.proxy_url} /></label>
 
       <h3 class="settings-group">Встроенные возможности (ничего устанавливать не нужно)</h3>
       <label class="row">
         <input type="checkbox" bind:checked={cfg.builtin_checks} />
         Встроенные проверки по шаблонам (открытые панели/файлы/конфиги — внутри программы)
       </label>
+      {#if checks}
+        <p class="hint">
+          Шаблонов: {checks.templates.length}, из них своих: {checks.templates.filter((t) => t.custom).length}.
+          Свои шаблоны (*.json) кладите в <code>{checks.userDir}</code> — подхватываются при следующем сканировании, пересборка не нужна.
+          {#each checks.problems as p}<br />⚠️ {p}{/each}
+        </p>
+      {/if}
       <label class="row">
         <input type="checkbox" bind:checked={cfg.screenshots} />
         Скриншоты живых веб-хостов (через установленный Firefox или Chromium)
@@ -136,6 +161,10 @@
       <label class="row">
         <input type="checkbox" bind:checked={cfg.favicon_hash} />
         Хэш favicon (mmh3 в стиле Shodan)
+      </label>
+      <label class="row">
+        <input type="checkbox" bind:checked={cfg.bucket_checks} />
+        Облачные бакеты (S3 / GCS / Azure): ссылки из JS/DNS + перебор имён организации
       </label>
 
       <h3 class="settings-group">Внешняя программа (необязательно)</h3>

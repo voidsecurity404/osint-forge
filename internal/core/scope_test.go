@@ -110,3 +110,32 @@ func TestNodeReusesExistingHostOfAnotherType(t *testing.T) {
 		t.Fatalf("props not merged into the existing node: %+v", n.Props)
 	}
 }
+
+func TestScopeExclusions(t *testing.T) {
+	s := NewScope(ParseTarget("example.com"), true, []string{
+		"!status.example.com", "!*.corp.example.com", "!93.184.216.0/24", "!10.0.0.5", "10.0.0.0/8",
+	})
+	cases := map[string]bool{
+		"example.com":          true,
+		"www.example.com":      true,
+		"status.example.com":   false, // exact exclusion
+		"a.status.example.com": true,  // exact, not wildcard
+		"vpn.corp.example.com": false, // wildcard exclusion
+		"corp.example.com":     true,  // "*.corp" excludes children only
+		"10.1.2.3":             true,
+		"10.0.0.5":             false, // single-IP exclusion inside an allowed CIDR
+	}
+	for host, want := range cases {
+		if got := s.Allows(host); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", host, got, want)
+		}
+	}
+
+	// An IP an in-scope name resolved to is still blocked when excluded.
+	c := NewCollector(ParseTarget("example.com"), graph.New(), nil)
+	c.SetScope(s)
+	c.MarkResolved("www.example.com", "93.184.216.34")
+	if c.InScope("93.184.216.34") {
+		t.Error("excluded CIDR must win over MarkResolved")
+	}
+}

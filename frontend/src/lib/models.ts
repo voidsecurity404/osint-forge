@@ -10,6 +10,7 @@ export namespace config {
 	    fuzz_enabled: boolean;
 	    fuzz_wordlist: string;
 	    subdomain_bruteforce: boolean;
+	    subdomain_permutations: boolean;
 	    zone_transfer: boolean;
 	    status_codes: string;
 	    scan_timeout_min: number;
@@ -21,9 +22,13 @@ export namespace config {
 	    censys_secret: string;
 	    hibp_key: string;
 	    github_token: string;
+	    urlscan_key: string;
+	    otx_key: string;
+	    proxy_url: string;
 	    nuclei: boolean;
 	    screenshots: boolean;
 	    favicon_hash: boolean;
+	    bucket_checks: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -40,6 +45,7 @@ export namespace config {
 	        this.fuzz_enabled = source["fuzz_enabled"];
 	        this.fuzz_wordlist = source["fuzz_wordlist"];
 	        this.subdomain_bruteforce = source["subdomain_bruteforce"];
+	        this.subdomain_permutations = source["subdomain_permutations"];
 	        this.zone_transfer = source["zone_transfer"];
 	        this.status_codes = source["status_codes"];
 	        this.scan_timeout_min = source["scan_timeout_min"];
@@ -51,9 +57,13 @@ export namespace config {
 	        this.censys_secret = source["censys_secret"];
 	        this.hibp_key = source["hibp_key"];
 	        this.github_token = source["github_token"];
+	        this.urlscan_key = source["urlscan_key"];
+	        this.otx_key = source["otx_key"];
+	        this.proxy_url = source["proxy_url"];
 	        this.nuclei = source["nuclei"];
 	        this.screenshots = source["screenshots"];
 	        this.favicon_hash = source["favicon_hash"];
+	        this.bucket_checks = source["bucket_checks"];
 	    }
 	}
 
@@ -86,6 +96,8 @@ export namespace core {
 	    edges: number;
 	    finished: boolean;
 	    startedAt: number;
+	    /** "cancelled" | "timeout" on the final event of a scan that did not run to the end. */
+	    aborted?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Progress(source);
@@ -101,6 +113,7 @@ export namespace core {
 	        this.edges = source["edges"];
 	        this.finished = source["finished"];
 	        this.startedAt = source["startedAt"];
+	        this.aborted = source["aborted"];
 	    }
 	}
 	export class Target {

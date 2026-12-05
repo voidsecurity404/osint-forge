@@ -43,6 +43,9 @@ type Progress struct {
 	Edges     int    `json:"edges"`
 	Finished  bool   `json:"finished"`
 	StartedAt int64  `json:"startedAt"`
+	// Aborted is set on the final event when the scan did not run to the end:
+	// "cancelled" (stopped by the user) or "timeout" (scan_timeout_min).
+	Aborted string `json:"aborted,omitempty"`
 }
 
 // Pipeline orchestrates a set of sources against one target, emitting live
@@ -201,8 +204,15 @@ func (p *Pipeline) Run(ctx context.Context, t Target) {
 	}
 
 	nodes, edges := p.g.Counts()
-	p.emitProgress(Progress{
+	final := Progress{
 		Phase: "Done", Done: total, Total: total,
 		Nodes: nodes, Edges: edges, Finished: true, StartedAt: started,
-	})
+	}
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		final.Aborted = "timeout"
+	case context.Canceled:
+		final.Aborted = "cancelled"
+	}
+	p.emitProgress(final)
 }

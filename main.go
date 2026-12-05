@@ -15,11 +15,15 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
 	"osint-forge/internal/config"
 )
+
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -27,7 +31,29 @@ var assets embed.FS
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8081", "адрес для прослушивания (0.0.0.0:8081 откроет доступ из сети — авторизации нет!)")
 	open := flag.Bool("open", false, "открыть интерфейс в браузере при запуске")
+	token := flag.String("token", os.Getenv("OSINT_FORGE_TOKEN"), "токен доступа (env OSINT_FORGE_TOKEN); при прослушивании не на loopback создаётся автоматически")
+	allowHost := flag.String("allow-host", "", "доп. допустимые имена в заголовке Host через запятую (например, recon.lan)")
+	showVersion := flag.Bool("version", false, "показать версию и выйти")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("osint-forge", version)
+		return
+	}
+
+	opts := accessOpts{Token: strings.TrimSpace(*token), AllowHosts: map[string]bool{}}
+	for _, h := range strings.Split(*allowHost, ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			opts.AllowHosts[h] = true
+		}
+	}
+	if !isLoopbackAddr(*addr) {
+		// Reachable from the network: a token is mandatory, and the Host check
+		// is relaxed because clients use whatever name/IP reaches this machine.
+		if opts.Token == "" {
+			opts.Token = newToken()
+		}
+		opts.AnyHost = true
+	}
 
 	app := NewApp()
 	defer app.shutdown()
@@ -48,7 +74,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           newRouter(app, dist),
+		Handler:           newRouter(app, dist, opts),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -57,6 +83,10 @@ func main() {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
 	url := "http://" + displayAddr(*addr)
+	if opts.Token != "" {
+		url += "/?token=" + opts.Token
+		fmt.Println("🔐 Доступ защищён токеном — откройте ссылку ниже (токен запомнится в cookie).")
+	}
 	fmt.Printf("🚀 Веб-интерфейс osint-forge: %s\n", url)
 	if *open {
 		openBrowser(url)

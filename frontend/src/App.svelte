@@ -7,6 +7,7 @@
     NmapInstalled,
     Export,
     type ExportFormat,
+    ProxyReplay,
     Snapshot,
     Status,
     Timings,
@@ -22,6 +23,8 @@
   import Legend from "./components/Legend.svelte";
   import HistoryDrawer from "./components/HistoryDrawer.svelte";
   import MonitorDrawer from "./components/MonitorDrawer.svelte";
+  import ProjectsDrawer from "./components/ProjectsDrawer.svelte";
+  import RiskDrawer from "./components/RiskDrawer.svelte";
   import SourcesDrawer from "./components/SourcesDrawer.svelte";
   import TableView from "./components/TableView.svelte";
   import Gallery from "./components/Gallery.svelte";
@@ -54,6 +57,7 @@
     // Read-only diagnostics handle (layout quality checks from the console/E2E).
     (window as any).__osintForge = { view };
     view.onTap = () => (app.statusFilter = null); // any graph click replaces the status highlight
+    view.selectOnSingleTap = () => !!app.selected;
     NmapInstalled().then((v) => (app.nmapOk = v)).catch(() => {});
     targetEl?.focus();
 
@@ -97,10 +101,11 @@
     // A scan started — by this tab, another tab or the monitor. The server has
     // already replaced its graph, so every tab starts from an empty view
     // (otherwise a monitor scan got merged on top of the old graph).
-    const offStart = EventsOn("scan:start", (s: { target: string; monitor?: boolean }) => {
+    const offStart = EventsOn("scan:start", (s: { target: string; monitor?: boolean; project?: string }) => {
       scanGen++;
       pending = null;
       rafScheduled = false;
+      app.error = ""; // a stale "invalid target" banner no longer applies
       app.diff = null;
       app.logs = [];
       app.selected = null;
@@ -115,6 +120,7 @@
       app.refreshCounts();
       app.loadNotes(s.target);
       if (s.monitor) app.flash("🔔 Запущено сканирование мониторинга: " + s.target);
+      else if (s.project) app.flash("📁 " + s.project + ": сканирование " + s.target);
     });
     // The server graph was replaced (a stored scan was opened somewhere).
     const offReset = EventsOn("graph:reset", () => {
@@ -162,32 +168,26 @@
     };
   });
 
+  // The graph on screen is only cleared once the server ACCEPTED the scan: its
+  // scan:start event does the reset (it always precedes the scan's deltas).
+  // Resetting here first wiped the open graph when the target was rejected
+  // ("foo", "!!!") — while the server still held it for exports and notes.
   async function start() {
     app.error = "";
-    if (!app.target.trim()) {
+    const target = app.target.trim();
+    if (!target) {
       app.error = "Введите IP-адрес или домен.";
       return;
     }
-    scanGen++;
-    app.diff = null;
-    app.logs = [];
-    app.selected = null;
-    app.progress = null;
-    app.timings = [];
-    app.statusFilter = null;
-    pending = null;
-    rafScheduled = false;
-    app.view?.reset();
-    app.graphTarget = app.target.trim(); // refined by the server's scan:start
-    app.notes = {};
-    app.refreshCounts();
-    app.running = true;
+    if (app.running) return;
+    app.running = true; // blocks a second click while the request is in flight
     app.cancelling = false;
     try {
-      await StartScan(app.target.trim(), app.consent);
+      await StartScan(target, app.consent);
     } catch (e) {
       app.error = errMsg(e);
-      app.running = false;
+      // Another tab or the monitor may have started a scan meanwhile.
+      app.running = await Status().then((s) => s.running).catch(() => false);
     }
   }
 
@@ -227,13 +227,26 @@
   }
 
   const EXPORTS: [ExportFormat, string][] = [
+    ["pdf", "PDF (отчёт для заказчика)"],
     ["html", "HTML"],
     ["md", "Markdown"],
     ["csv", "CSV"],
     ["sarif", "SARIF"],
     ["json", "JSON"],
     ["obsidian", "Хранилище Obsidian (.zip)"],
+    ["urls", "Список URL (.txt) — Burp, ffuf, nuclei"],
   ];
+
+  async function sendToProxy() {
+    showExport = false;
+    app.flash("📤 Отправка URL через прокси…");
+    try {
+      const r = await ProxyReplay();
+      app.flash(`✅ В прокси отправлено URL: ${r.sent}${r.failed ? `, ошибок: ${r.failed}` : ""} — смотрите Site map в Burp/ZAP`);
+    } catch (e) {
+      app.flash("❌ " + errMsg(e));
+    }
+  }
 </script>
 
 <svelte:window onclick={() => (showExport = false)} />
@@ -278,14 +291,19 @@
             {#each EXPORTS as [f, label]}
               <button onclick={() => doExport(f)}>{label}</button>
             {/each}
+            <button onclick={sendToProxy} title="Повторить запросы ко всем URL, к которым обращалось сканирование, через прокси из настроек">📤 Отправить в Burp / ZAP</button>
           </div>
         {/if}
       </div>
       <button class="ghost" onclick={() => compareScans(app.graphTarget || app.target.trim())} disabled={app.running || !(app.graphTarget || app.target.trim())} title="Сравнить два последних сканирования на графе">🔁 Сравнить</button>
-      <button class="ghost" class:on={app.drawer === "history"} onclick={() => app.toggleDrawer("history")} title="История сканирований">🕓 История</button>
-      <button class="ghost" class:on={app.drawer === "monitor"} onclick={() => app.toggleDrawer("monitor")} title="Мониторинг">🔔</button>
-      <button class="ghost" class:on={app.drawer === "sources"} onclick={() => app.toggleDrawer("sources")} title="Источники / время">⚙️</button>
-      <button class="ghost" onclick={() => (showSettings = true)} title="Настройки">⚙</button>
+      <div class="icon-group">
+        <button class="ghost" class:on={app.drawer === "history"} onclick={() => app.toggleDrawer("history")} title="История сканирований">🕓</button>
+        <button class="ghost" class:on={app.drawer === "risk"} onclick={() => app.toggleDrawer("risk")} title="Приоритеты: самые рискованные хосты">🎯</button>
+        <button class="ghost" class:on={app.drawer === "projects"} onclick={() => app.toggleDrawer("projects")} title="Проекты и scope">📁</button>
+        <button class="ghost" class:on={app.drawer === "monitor"} onclick={() => app.toggleDrawer("monitor")} title="Мониторинг">🔔</button>
+        <button class="ghost" class:on={app.drawer === "sources"} onclick={() => app.toggleDrawer("sources")} title="Источники / время">⏱️</button>
+        <button class="ghost" onclick={() => (showSettings = true)} title="Настройки">⚙</button>
+      </div>
     </div>
   </header>
 
@@ -295,6 +313,14 @@
   <div class="body">
     <div class="graph" bind:this={graphEl} class:hidden={app.mode !== "graph"}></div>
 
+    {#if app.mode === "graph" && app.liveCounts.nodes === 0 && !app.running}
+      <div class="graph-empty">
+        <div class="big">🕸️</div>
+        <p>Введите домен или IP-адрес вверху и нажмите <b>«Сканировать»</b>.</p>
+        <p class="muted sm">Без галочки «Активное сканирование» работают только пассивные (OSINT) источники: никаких HTTP-запросов и сканирования портов цели — только открытые базы и DNS.</p>
+        <p class="muted sm">На графе: клик по узлу — подсветить связи, <b>двойной клик</b> — подробности; колесо — масштаб.</p>
+      </div>
+    {/if}
     {#if app.mode === "graph"}
       <div class="graph-search">
         <input
@@ -330,6 +356,8 @@
     <DetailPanel />
     {#if app.drawer === "history"}<HistoryDrawer />{/if}
     {#if app.drawer === "monitor"}<MonitorDrawer />{/if}
+    {#if app.drawer === "projects"}<ProjectsDrawer />{/if}
+    {#if app.drawer === "risk"}<RiskDrawer />{/if}
     {#if app.drawer === "sources"}<SourcesDrawer />{/if}
   </div>
 

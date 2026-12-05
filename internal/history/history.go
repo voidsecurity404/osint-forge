@@ -73,7 +73,7 @@ func Save(target string, d graph.Delta) (string, error) {
 	}
 	if len(ids) > 0 {
 		last := ids[len(ids)-1]
-		if prev, err := Load(target, last); err == nil && sameEntities(prev, d) {
+		if prev, err := Load(target, last); err == nil && prev.Partial == d.Partial && sameEntities(prev, d) {
 			_ = os.Remove(filepath.Join(dir, last+".json"))
 			ids = ids[:len(ids)-1]
 		}
@@ -172,10 +172,16 @@ func DiffAgainstPrevious(target string, current graph.Delta) (Diff, error) {
 		return Diff{Target: target}, err
 	}
 	diff := Diff{Target: target}
-	if len(snaps) == 0 {
+	// The newest COMPLETE scan is the baseline: a stopped one lacks entities
+	// that would then be reported as "new" (a false monitor alert).
+	i := len(snaps) - 1
+	for i >= 0 && snaps[i].Delta.Partial {
+		i--
+	}
+	if i < 0 {
 		return diff, nil
 	}
-	prev := snaps[len(snaps)-1]
+	prev := snaps[i]
 	diff.HasPrevious = true
 	diff.Previous = prev.When
 	diffNodes(&diff, prev.Delta, current)
@@ -250,6 +256,7 @@ type Entry struct {
 	Nodes    int       `json:"nodes"`
 	Edges    int       `json:"edges"`
 	Findings int       `json:"findings"` // finding + cve nodes
+	Partial  bool      `json:"partial,omitempty"`
 }
 
 // TargetSummary is one scanned target with its latest scan.
@@ -347,7 +354,7 @@ func List(target string) ([]Entry, error) {
 			continue
 		}
 		ts, _ := strconv.ParseInt(ids[i], 10, 64)
-		e := Entry{ID: ids[i], Target: label, When: time.Unix(0, ts), Nodes: len(d.Nodes), Edges: len(d.Edges)}
+		e := Entry{ID: ids[i], Target: label, When: time.Unix(0, ts), Nodes: len(d.Nodes), Edges: len(d.Edges), Partial: d.Partial}
 		for _, n := range d.Nodes {
 			if n.Type == graph.NodeFinding || n.Type == graph.NodeCVE {
 				e.Findings++

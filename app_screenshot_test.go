@@ -59,7 +59,7 @@ func postCapture(t *testing.T, a *App, body string) (int, captureResult) {
 	req := httptest.NewRequest(http.MethodPost, "/api/screenshot", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	newRouter(a, fstest.MapFS{}).ServeHTTP(rec, req)
+	newRouter(a, fstest.MapFS{}, accessOpts{AnyHost: true}).ServeHTTP(rec, req)
 	var res captureResult
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
 	return rec.Code, res

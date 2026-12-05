@@ -72,7 +72,7 @@
               <li>
                 <div class="scan-line">
                   <span class="when">{when(s.when)}</span>
-                  <span class="meta">узлов: {s.nodes} · находок: {s.findings}</span>
+                  <span class="meta">узлов: {s.nodes} · находок: {s.findings}{#if s.partial} · <span class="warn-text" title="Сканирование было остановлено или прервано по времени — для сравнения и мониторинга не используется">⚠ неполное</span>{/if}</span>
                 </div>
                 <div class="scan-actions">
                   <button class="ghost sm" onclick={() => openScan(t.target, s.id)} disabled={app.running}>📂 Открыть</button>

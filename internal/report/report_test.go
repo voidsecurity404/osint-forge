@@ -117,3 +117,35 @@ func TestHTMLNeverLinksNonHTTP(t *testing.T) {
 		t.Fatal("HTML report links a javascript: URL")
 	}
 }
+
+func TestReportsListRiskiestHosts(t *testing.T) {
+	d := sampleDelta()
+	d.Edges = []*graph.Edge{
+		{ID: "e1", Source: "subdomain:a.example.com", Target: "finding:env"},
+		{ID: "e2", Source: "ip:1.1.1.1", Target: "cve:CVE-2021-1"},
+	}
+	for name, out := range map[string]string{"html": HTML(d, "example.com"), "md": Markdown(d, "example.com")} {
+		if !strings.Contains(out, "самые рискованные хосты") || !strings.Contains(out, "a.example.com") {
+			t.Errorf("%s: risk section missing", name)
+		}
+	}
+	// No issues → no empty section.
+	if strings.Contains(Markdown(graph.Delta{}, "x"), "рискованные") {
+		t.Error("empty graph must not render the risk section")
+	}
+}
+
+func TestURLList(t *testing.T) {
+	d := graph.Delta{Nodes: []*graph.Node{
+		{ID: "url:https://a.example.com/x", Type: graph.NodeURL, Props: map[string]any{"status": 200}},
+		{ID: "url:https://a.example.com/archived", Type: graph.NodeURL},
+		{ID: "url:javascript:alert(1)", Type: graph.NodeURL, Props: map[string]any{"status": 200}},
+		{ID: "subdomain:a.example.com", Type: graph.NodeSubdomain},
+	}}
+	if got := URLList(d, true); len(got) != 1 || got[0] != "https://a.example.com/x" {
+		t.Errorf("live = %v", got)
+	}
+	if got := URLList(d, false); len(got) != 2 {
+		t.Errorf("all = %v", got)
+	}
+}

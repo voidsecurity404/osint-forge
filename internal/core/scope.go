@@ -25,6 +25,12 @@ type Scope struct {
 	targetIP net.IP       // the scan target when it is an IP
 	domains  []string     // in-scope registrable domains, lower-case (e.g. "example.com")
 	nets     []*net.IPNet // in-scope CIDRs from ExtraScope
+
+	// Exclusions ("!host" / "!CIDR" in extras) win over every allow rule: a
+	// bug-bounty programme typically puts the domain in scope but lists hosts
+	// that must never be touched (status pages, third-party SaaS, prod DB…).
+	exHosts []string     // exact host or ".suffix" (from "!*.x.example.com")
+	exNets  []*net.IPNet // excluded CIDRs / IPs
 }
 
 // NewScope builds a Scope for a target. extras may contain additional domains
@@ -57,6 +63,10 @@ func NewScope(t Target, strict bool, extras []string) Scope {
 		if e == "" {
 			continue
 		}
+		if strings.HasPrefix(e, "!") {
+			s.addExclusion(strings.TrimSpace(e[1:]))
+			continue
+		}
 		if _, ipnet, err := net.ParseCIDR(e); err == nil {
 			s.nets = append(s.nets, ipnet)
 			continue
@@ -64,6 +74,52 @@ func NewScope(t Target, strict bool, extras []string) Scope {
 		addDomain(e)
 	}
 	return s
+}
+
+func (s *Scope) addExclusion(e string) {
+	e = strings.ToLower(strings.TrimSuffix(e, "."))
+	if e == "" {
+		return
+	}
+	if _, ipnet, err := net.ParseCIDR(e); err == nil {
+		s.exNets = append(s.exNets, ipnet)
+		return
+	}
+	if ip := net.ParseIP(strings.Trim(e, "[]")); ip != nil {
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		s.exNets = append(s.exNets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		return
+	}
+	if strings.HasPrefix(e, "*.") {
+		e = e[1:] // ".x.example.com": every host below it
+	}
+	s.exHosts = append(s.exHosts, e)
+}
+
+// Excluded reports whether host matches an explicit "!…" exclusion.
+func (s Scope) Excluded(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
+	if ip := net.ParseIP(host); ip != nil {
+		for _, n := range s.exNets {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, e := range s.exHosts {
+		if strings.HasPrefix(e, ".") {
+			if strings.HasSuffix(host, e) {
+				return true
+			}
+		} else if host == e {
+			return true
+		}
+	}
+	return false
 }
 
 // Strict reports whether the scope guard is enforced.
@@ -78,7 +134,7 @@ func (s Scope) Allows(host string) bool {
 	}
 	host = strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(host), "[]")))
 	host = strings.TrimSuffix(host, ".")
-	if host == "" {
+	if host == "" || s.Excluded(host) {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {
