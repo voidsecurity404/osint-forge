@@ -21,9 +21,12 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      # Not go-version-file: go.mod says the *minimum* (go 1.26.0), and building
+      # with that exact release ships a standard library with known CVEs.
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
       - name: Build UI
         run: cd frontend && npm ci --no-audit --no-fund && npm run build
       - name: Test

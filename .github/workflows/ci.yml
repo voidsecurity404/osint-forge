@@ -43,9 +43,12 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+      # Not go-version-file: go.mod says the *minimum* (go 1.26.0), and building
+      # with that exact release ships a standard library with known CVEs.
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
       - name: Download modules
         run: go mod download
       - name: gofmt
