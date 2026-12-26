@@ -3,6 +3,7 @@
   import { tr } from "../lib/lang";
   import { app } from "../lib/state.svelte";
   import { stageName } from "../lib/i18n";
+  import { runningLabel } from "../lib/progress";
 
   // Closed by default: a wall of log lines is not the first thing a user needs.
   // Errors still show, as a count on the button.
@@ -39,7 +40,7 @@
       <strong class="warn">{ABORTED[app.progress.aborted] ?? tr("Сканирование прервано")}</strong>
     {:else if app.progress}
       <strong>{stageName(app.progress.phase)}</strong>
-      {#if app.progress.running}· {app.progress.running}{/if}
+      {#if app.progress.running}· {runningLabel(app.progress)}{/if}
       · {app.progress.done}/{app.progress.total}
     {:else if app.running}
       <strong>{tr("Сканирование…")}</strong>

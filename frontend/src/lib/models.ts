@@ -132,6 +132,8 @@ export namespace core {
 	    done: number;
 	    total: number;
 	    running: string;
+	    subDone: number;
+	    subTotal: number;
 	    nodes: number;
 	    edges: number;
 	    finished: boolean;
@@ -149,6 +151,8 @@ export namespace core {
 	        this.done = source["done"];
 	        this.total = source["total"];
 	        this.running = source["running"];
+	        this.subDone = source["subDone"];
+	        this.subTotal = source["subTotal"];
 	        this.nodes = source["nodes"];
 	        this.edges = source["edges"];
 	        this.finished = source["finished"];
