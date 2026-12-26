@@ -93,6 +93,15 @@ func WithOrigin(ctx context.Context, origins map[string]string) context.Context 
 	return context.WithValue(ctx, originCtxKey{}, m)
 }
 
+// OriginFromContext returns the origin-IP override map attached by WithOrigin,
+// or nil if none is set. It is the single reader of the context key, used by
+// the dialer and by callers that need to confirm the override is wired onto a
+// scan's context.
+func OriginFromContext(ctx context.Context) map[string]string {
+	m, _ := ctx.Value(originCtxKey{}).(map[string]string)
+	return m
+}
+
 // originDialer wraps scopedDialer. When the scan context carries an origin
 // override (WithOrigin) and the dialed host matches, the connection is
 // redirected to the mapped IP, keeping the original port. The request's Host
@@ -103,7 +112,7 @@ func WithOrigin(ctx context.Context, origins map[string]string) context.Context 
 func originDialer(timeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
 	base := scopedDialer(timeout)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if m, ok := ctx.Value(originCtxKey{}).(map[string]string); ok && len(m) > 0 {
+		if m := OriginFromContext(ctx); len(m) > 0 {
 			if host, port, err := net.SplitHostPort(address); err == nil {
 				if ip := m[strings.ToLower(host)]; ip != "" {
 					address = net.JoinHostPort(ip, port)

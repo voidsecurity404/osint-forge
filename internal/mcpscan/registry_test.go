@@ -40,12 +40,18 @@ type stubSource struct {
 	finding bool
 	pr      *probe
 	release chan struct{}
+
+	mu     sync.Mutex
+	gotCtx context.Context // the ctx Run was called with (for wiring assertions)
 }
 
 func (s *stubSource) Name() string                { return s.name }
 func (s *stubSource) Stage() core.Stage           { return core.StageDiscovery }
 func (s *stubSource) Applicable(core.Target) bool { return true }
 func (s *stubSource) Run(ctx context.Context, c *core.Collector) error {
+	s.mu.Lock()
+	s.gotCtx = ctx
+	s.mu.Unlock()
 	if s.pr != nil {
 		s.pr.enter()
 		defer s.pr.leave()

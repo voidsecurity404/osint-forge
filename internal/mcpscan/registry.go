@@ -20,6 +20,7 @@ import (
 	"attackcanvas/internal/demo"
 	"attackcanvas/internal/graph"
 	"attackcanvas/internal/history"
+	"attackcanvas/internal/scan"
 	"attackcanvas/internal/sources"
 )
 
@@ -188,6 +189,11 @@ func (r *Registry) run(id string) {
 	started := rec.state.StartedAt
 	active, extra := rec.active, rec.extraScope
 	r.mu.Unlock()
+
+	// Origin-IP overrides (CDN/WAF bypass): send target traffic straight to the
+	// origin while keeping Host/SNI, so an authorized MCP-driven scan reaches
+	// the real app, mirroring the GUI.
+	ctx = scan.WithOrigin(ctx, cfg.OriginIPs)
 
 	em := &emitter{reg: r, id: id}
 	pipe := core.NewPipeline(em, g, r.build(cfg, active, r.store)...)
