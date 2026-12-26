@@ -40,7 +40,12 @@ type Progress struct {
 	Done      int    `json:"done"`
 	Total     int    `json:"total"`
 	Running   string `json:"running"`
-	Nodes     int    `json:"nodes"`
+	// SubDone/SubTotal carry the running source's own internal progress (e.g.
+	// fuzz words probed / total), so a single long source does not leave the bar
+	// frozen. Zero SubTotal means the running source reports no sub-progress.
+	SubDone  int `json:"subDone"`
+	SubTotal int `json:"subTotal"`
+	Nodes    int `json:"nodes"`
 	Edges     int    `json:"edges"`
 	Finished  bool   `json:"finished"`
 	StartedAt int64  `json:"startedAt"`
@@ -151,6 +156,17 @@ func (p *Pipeline) Run(ctx context.Context, t Target) {
 		}
 		p.emitProgress(pr)
 	}
+	// subStep re-emits the live progress with one source's internal fraction, so
+	// a long source (fuzz) keeps the bar moving. It does not touch done/active.
+	subStep := func(phase, name string, sd, st int) {
+		progMu.Lock()
+		defer progMu.Unlock()
+		nodes, edges := p.g.Counts()
+		p.emitProgress(Progress{
+			Phase: phase, Done: done, Total: total, Running: name,
+			SubDone: sd, SubTotal: st, Nodes: nodes, Edges: edges, StartedAt: started,
+		})
+	}
 
 	for _, stage := range stages {
 		var wave []Source
@@ -178,6 +194,7 @@ func (p *Pipeline) Run(ctx context.Context, t Target) {
 					return
 				}
 				c := base.forSource(s.Name())
+				c.SetProgress(func(sd, st int) { subStep(stageName[stage], name, sd, st) })
 				timing := SourceTiming{Name: s.Name(), Stage: stageName[stage], Status: "running", StartedAt: time.Now().UnixMilli()}
 				p.emitTiming(timing)
 				var runErr error

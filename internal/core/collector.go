@@ -53,6 +53,24 @@ type Collector struct {
 	pending graph.Delta
 
 	nNodes, nEdges int // new nodes/edges this collector created (timing stats)
+
+	// onProgress, set by the pipeline per source, re-emits the scan's progress
+	// with this source's internal fraction. nil for collectors the pipeline did
+	// not wire (e.g. the base collector or test collectors).
+	onProgress func(done, total int)
+}
+
+// SetProgress wires a sub-progress reporter for this source's collector. The
+// pipeline sets it; a source then calls Progress to advance the bar mid-run.
+func (c *Collector) SetProgress(fn func(done, total int)) { c.onProgress = fn }
+
+// Progress reports the running source's internal progress (e.g. fuzz words
+// probed out of total). It is safe to call concurrently and from a collector
+// with no reporter wired (then it does nothing).
+func (c *Collector) Progress(done, total int) {
+	if c.onProgress != nil {
+		c.onProgress(done, total)
+	}
 }
 
 // resolvedSet remembers what in-scope names resolved to. Local addresses are
