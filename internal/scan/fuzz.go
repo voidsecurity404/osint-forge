@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"attackcanvas/internal/config"
@@ -169,6 +170,16 @@ func (s FuzzSource) fuzzBase(ctx context.Context, c *core.Collector, base string
 	var mu sync.Mutex
 	var hits []fuzzHit
 
+	// Report sub-progress as words are probed, so the scan bar keeps moving
+	// instead of sitting frozen on "fuzz" for the whole wordlist. Emit at most
+	// ~100 times per base (plus the final one), to avoid flooding the UI.
+	total := len(words)
+	step := total / 100
+	if step < 1 {
+		step = 1
+	}
+	var probed atomic.Int64
+
 	for _, word := range words {
 		if ctx.Err() != nil {
 			break
@@ -179,6 +190,11 @@ func (s FuzzSource) fuzzBase(ctx context.Context, c *core.Collector, base string
 			defer wg.Done()
 			defer func() { <-sem }()
 			defer core.Recover(c)
+			defer func() {
+				if v := int(probed.Add(1)); v%step == 0 || v == total {
+					c.Progress(v, total)
+				}
+			}()
 			if ctx.Err() != nil {
 				return
 			}
